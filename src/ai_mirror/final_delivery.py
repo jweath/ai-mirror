@@ -52,6 +52,48 @@ class Catalog(BaseModel):
     projects: dict[str, FinalDelivery]
 
 
+class ReceiptDelivery(BaseModel):
+    """Verified metadata in the existing course store, never a public catalog."""
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal[1]
+    course_id: str
+    project_id: str
+    links: FinalDelivery
+    receipt_sha256s: list[str] = Field(min_length=1, max_length=12)
+    verified_at: datetime
+
+    @field_validator("receipt_sha256s")
+    @classmethod
+    def receipt_hashes(cls, values):
+        if any(not re.fullmatch(r'[0-9a-f]{64}', value) for value in values):
+            raise ValueError("Use a verified receipt SHA-256")
+        return list(dict.fromkeys(values))
+
+    @field_validator("verified_at")
+    @classmethod
+    def verification_time(cls, value):
+        if value.utcoffset() is None:
+            raise ValueError("Receipt verification needs a timezone")
+        return value
+
+
+def merge_receipt_delivery(store, course, project, result):
+    """Append scoped verified metadata; read-only and separate from project pins."""
+    value = store.get(f'final_delivery/{course.id}/{project.id}')
+    if value is None:
+        return result
+    receipt = ReceiptDelivery.model_validate(value)
+    if receipt.course_id != course.id or receipt.project_id != project.id:
+        raise ValueError("Receipt metadata does not match this course and project")
+    # Never replace the live projection or truncate its existing references.
+    combined = FinalDelivery(**{
+        key: list(dict.fromkeys(result['links'][key] + getattr(receipt.links, key)))
+        for key in FIELDS
+    }).model_dump()
+    return {**result, 'status': 'saved_handoff_and_receipt_links', 'links': combined,
+            'receipt_sha256s': receipt.receipt_sha256s}
+
+
 def read_delivery(catalog_path: str, project_id: str):
     empty = {key: [] for key in FIELDS}
     if not catalog_path:
@@ -270,5 +312,6 @@ def saved_delivery(store, project):
             except ValueError:
                 pass
     links = FinalDelivery(**links).model_dump()
-    return {'status': 'saved_handoff_links' if any(links.values()) else 'not_cataloged',
-            'links': links, 'sources': list(dict.fromkeys(sources))[-20:]}
+    return merge_receipt_delivery(store, course, project, {
+        'status': 'saved_handoff_links' if any(links.values()) else 'not_cataloged',
+        'links': links, 'sources': list(dict.fromkeys(sources))[-20:]})

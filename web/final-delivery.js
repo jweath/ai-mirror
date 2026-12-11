@@ -25,7 +25,7 @@ async function renderFinalDelivery(projectId, instructor, readApi) {
   if (request !== finalDeliveryGeneration) return;
   note.textContent = data.status === 'not_connected'
     ? 'Instructor only · Final-package links are not connected here. Use your approved course collection.'
-    : 'Instructor only · Links from saved final handoffs and instructor pins. An empty field is not a missing-work finding.';
+    : 'Instructor only · Links from saved handoffs, private instructor pins and verified receipts. An empty field is not a missing-work finding.';
   for (const [key, label] of labels) {
     const row = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
     dt.textContent = label;
