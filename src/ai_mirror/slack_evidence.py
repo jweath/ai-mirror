@@ -8,6 +8,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
+from .final_delivery import file_role_hint
 from .slack import SlackError, slack_link
 
 COLLECTION_LOCK = threading.Lock()
@@ -65,7 +66,7 @@ def capture(store, course, message, channel):
     if (not student or course.project(student).channel_id != channel
             or message.get("bot_id") or message.get("subtype") not in (None, "thread_broadcast", "file_share")
             or not message.get("ts") or not (message.get("text", "").strip() or message.get("files"))
-            or message["text"].lstrip().startswith("/")):
+            or message.get("text", "").lstrip().startswith("/")):
         return False
     try:
         posted = datetime.fromtimestamp(float(message["ts"]), timezone.utc).isoformat()
@@ -83,7 +84,10 @@ def capture(store, course, message, channel):
         if (parsed and parsed.scheme == 'https' and parsed.hostname and not parsed.username
                 and not parsed.password and parsed.hostname.endswith('.slack.com') and len(url) <= 2000
                 and not any(c.isspace() for c in url)):
-            files.append({"permalink": url, "mimetype": str(item.get("mimetype", ""))[:100]})
+            metadata = {"permalink": url, "mimetype": str(item.get("mimetype", ""))[:100]}
+            if hint := file_role_hint(item):
+                metadata['role_hint'] = hint
+            files.append(metadata)
     store.add_entry(f"project-slack/{channel}/{message['ts']}", student.id, course.sprint,
                     "project_update", message.get("text", "")[:12000],
                     {"url": slack_link(course.workspace_id, channel, message["ts"],

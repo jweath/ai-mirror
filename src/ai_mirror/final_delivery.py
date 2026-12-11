@@ -81,6 +81,16 @@ FINAL_CONTEXT = re.compile(r"\b(?:final|handoff|submission|deliverables?)\b", re
 URLS = re.compile(r"https://[^\s<>|]+")
 
 
+def file_role_hint(item):
+    """Keep an explicit attachment category, never its filename or contents."""
+    label = re.sub(r"[_-]+", " ", " ".join(
+        str(item.get(key, ""))[:300] for key in ("name", "title")))
+    if EXCLUDED.search(label) or NON_FINAL.search(label):
+        return 'excluded'
+    roles = [role for role in ("presentation", "reflection") if ROLE_WORDS[role].search(label)]
+    return roles[0] if len(roles) == 1 else None
+
+
 def _timestamp(value):
     try:
         return datetime.fromisoformat(value).astimezone(timezone.utc).timestamp()
@@ -92,9 +102,21 @@ def extract_delivery_links(text):
     """Literal links only: no model, requests, downloads, or inferred artifact URLs."""
     found = {key: [] for key in FIELDS}
     # Slack labels can carry the explicit artifact category.
-    text = re.sub(r"<(https://[^>|]+)\|([^>]+)>", r"\2 \1", unescape(text or ""))
+    def slack_label(match):
+        url, label = match.groups()
+        # Slack may abbreviate the visible GitHub URI with an ellipsis. Keep
+        # the literal href; the display URI adds no separate submission label.
+        github_display = (urlsplit(url).hostname == 'github.com'
+                          and bool(re.fullmatch(r'(?:https://)?github\.com/[^\s]+', label, re.I)))
+        return url if github_display or label in {url, url.removeprefix('https://')} else label + ' ' + url
+
+    text = re.sub(r"<(https://[^>|]+)\|([^>]+)>", slack_label, unescape(text or ""))
     final_context = (bool(FINAL_CONTEXT.search(URLS.sub('', text)))
                      and not re.search(r'\bnot (?:the )?final\b', text, re.I))
+    # A single bare exact-SHA reference is already a commit link. Do not
+    # promote an unlabelled root/branch, narrative reference or competing SHAs.
+    bare_reference = (not URLS.sub('', text).strip(' \t\r\n<>')
+                      and len({m.group() for m in URLS.finditer(text)}) == 1)
     heading = None
     for chunk in re.split(r"[\r\n]+|\s+\|\s+|;\s+(?=(?:final|commit|readme|presentation|video|reflection)\b)",
                           text, flags=re.I):
@@ -128,7 +150,10 @@ def extract_delivery_links(text):
                 'individual', 'human', 'written', 'short', 'promo', 'promotional', 'demo', 'video', 'presentation',
                 'page', 'readme', 'reflection', 'commit', 'url', 'link',
             })
-            if NON_FINAL.search(before) or not (final_context or heading or short_label):
+            exact_commit = (parts.hostname.lower() == 'github.com' and bool(re.search(
+                r'/commit/[0-9a-f]{7,40}(?:/|$)', parts.path, re.I)))
+            if NON_FINAL.search(before) or not (final_context or heading or short_label
+                                               or (bare_reference and exact_commit)):
                 continue
             host = parts.hostname.lower()
             if host == 'github.com' and re.search(r'/commit/[0-9a-f]{7,40}(?:/|$)', parts.path, re.I):
@@ -192,15 +217,22 @@ def saved_delivery(store, project):
             text = thread_text.get(source['thread_ts'], '')
         labels = [role for role, pattern in ROLE_WORDS.items() if pattern.search(URLS.sub('', text))]
         file_context = (bool(FINAL_CONTEXT.search(URLS.sub('', text))) or len(labels) == 1)
-        if file_context and not EXCLUDED.search(text) and not NON_FINAL.search(text):
+        if not EXCLUDED.search(text) and not NON_FINAL.search(text):
             for file in source.get('files', [])[:12]:
+                hint = file.get('role_hint')
+                if hint == 'excluded':
+                    continue
+                if hint not in {'presentation', 'reflection'}:
+                    hint = None
+                if not (file_context or hint):
+                    continue
                 url = file.get('permalink', '')
                 try:
                     FinalDelivery(reflection=url)
                 except (ValueError, TypeError):
                     continue
                 role = ('promo_video' if str(file.get('mimetype', '')).startswith('video/')
-                        else labels[0] if len(labels) == 1 else None)
+                        else hint or (labels[0] if len(labels) == 1 else None))
                 if url and role and role != 'final_commit' and url not in extracted[role]:
                     extracted[role].append(url)
         used = False
