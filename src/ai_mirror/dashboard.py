@@ -16,6 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .config import ROOT
 from .evidence import GitHub, collect_github
+from .final_delivery import read_delivery
 from .pinup import PinConflict, PinUpdate, board, save_pin
 from .project_summaries import summary_timeline
 from .showcase import ProfileUpdate, image_bytes, save_profile, upload_image
@@ -113,6 +114,19 @@ def create_dashboard(settings, store, instructor_router=None, admin_dependency=N
             raise HTTPException(403, "Instructor access required")
         return user
 
+    def final_delivery_owner(user=Depends(instructor)):
+        course = store.course()
+        team = settings.final_delivery_owner_workspace_id
+        owner = settings.final_delivery_owner_user_id
+        if not team or not owner:
+            raise HTTPException(503, "The instructor final-package collection is not connected")
+        # The session was issued only after signed Slack OIDC team/user validation.
+        # Require the configured pair as well as the live course instructor role;
+        # the legacy administrator bearer session cannot substitute for Slack identity.
+        if not course or course.workspace_id != team or user["id"] != owner:
+            raise HTTPException(403, "Instructor final-package access required")
+        return user
+
     def issue(response, user_id, previous=""):
         sid, csrf = secrets.token_urlsafe(40), secrets.token_urlsafe(32)
         with store.connect() as db:
@@ -140,6 +154,13 @@ def create_dashboard(settings, store, instructor_router=None, admin_dependency=N
         html = html.replace('<body class="pinup-page">',
                             f'<body class="pinup-page" data-course-base="{prefix}">')
         html = html.replace('/assets/pinup.js"', '/assets/course.js"')
+        html = html.replace('<script src="' + prefix + '/assets/course.js"',
+                            '<link rel="stylesheet" href="' + prefix + '/assets/final-delivery.css">'
+                            '<script src="' + prefix + '/assets/final-delivery.js" defer></script>'
+                            '<script src="' + prefix + '/assets/course.js"')
+        html = html.replace('<div id="project-showcase">',
+                            '<section id="project-final-delivery" hidden aria-labelledby="final-delivery-title">'
+                            '</section><div id="project-showcase">')
         html = html.replace('<span class="access-badge">Instructor preview</span>', '')
         workspace_path = urlsplit(settings.workspace_url).path.rstrip('/')
         html = html.replace('href="/instructor"', f'href="{workspace_path.removesuffix("/workspace")}/instructor/"')
@@ -250,6 +271,19 @@ def create_dashboard(settings, store, instructor_router=None, admin_dependency=N
         if not project:
             raise HTTPException(404, "Project not found")
         return summary_timeline(store, project, cursor=cursor)
+
+    @app.get("/instructor/final-projects")
+    def final_projects(user=Depends(final_delivery_owner)):
+        return home()
+
+    @app.get("/api/instructor/projects/{project_id}/final-delivery")
+    def final_delivery(project_id: str, user=Depends(final_delivery_owner)):
+        if not any(p.id == project_id for p in store.course().projects):
+            raise HTTPException(404, "Project not found")
+        try:
+            return read_delivery(settings.final_delivery_catalog_path, project_id)
+        except (OSError, ValueError):
+            raise HTTPException(503, "The instructor final-package collection needs verification") from None
 
     @app.put("/api/projects/{project_id}/profile")
     def update_profile(project_id: str, update: ProfileUpdate, user=Depends(instructor)):

@@ -126,6 +126,9 @@ class Settings:
     progress_roster_path: str = ""
     progress_db_path: str = "data/progress.db"
     directory_sources_path: str = ""
+    final_delivery_catalog_path: str = ""
+    final_delivery_owner_workspace_id: str = ""
+    final_delivery_owner_user_id: str = ""
 
     @classmethod
     def from_env(cls):
@@ -159,6 +162,9 @@ class Settings:
             progress_roster_path=os.getenv("PROGRESS_ROSTER_PATH", ""),
             progress_db_path=os.getenv("PROGRESS_DB_PATH", "data/progress.db"),
             directory_sources_path=os.getenv("COURSE_DIRECTORY_SOURCES_PATH", ""),
+            final_delivery_catalog_path=os.getenv("MIRROR_FINAL_DELIVERY_CATALOG_PATH", ""),
+            final_delivery_owner_workspace_id=os.getenv("MIRROR_FINAL_DELIVERY_OWNER_WORKSPACE_ID", ""),
+            final_delivery_owner_user_id=os.getenv("MIRROR_FINAL_DELIVERY_OWNER_USER_ID", ""),
         )
 
 

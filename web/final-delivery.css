@@ -1,0 +1,9 @@
+#project-final-delivery { border: 1px solid var(--line, #cbd0d8); border-inline-start: 4px solid var(--accent, #ba0c2f); border-radius: .75rem; padding: 1rem 1.25rem; margin: 1rem 0 1.5rem; background: var(--surface, transparent); }
+#project-final-delivery h2 { font-size: 1.125rem; margin: 0 0 .5rem; }
+.final-delivery-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin: 1rem 0 0; }
+.final-delivery-links div { min-width: 0; }
+.final-delivery-links dt { font-weight: 650; }
+.final-delivery-links dd { margin: .35rem 0 0; overflow-wrap: anywhere; }
+.final-delivery-links a { display: block; padding-block: .4rem; }
+@media (max-width: 799px) { .final-delivery-links { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 399px) { .final-delivery-links { grid-template-columns: minmax(0, 1fr); } }
