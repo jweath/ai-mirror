@@ -39,6 +39,29 @@ async function renderFinalDelivery(projectId, instructor, readApi) {
       a.textContent = 'Open ' + label.toLowerCase() + (values.length > 1 ? ' ' + (index + 1) : '');
       a.target = '_blank'; a.rel = 'noopener noreferrer'; a.referrerPolicy = 'no-referrer'; dd.append(a);
     }
+    const receipts = data.attachment_receipts?.[key];
+    for (const reference of Array.isArray(receipts) ? receipts : []) {
+      let url;
+      try {
+        url = new URL(reference.url);
+        if (url.protocol !== 'https:' || url.username || url.password ||
+            url.hostname !== 'outlook.office365.com' || url.pathname !== '/owa/' ||
+            !url.searchParams.get('ItemID') || url.searchParams.getAll('ItemID').length !== 1 ||
+            Array.from(url.searchParams.keys()).some(k => !['ItemID', 'exvsurl', 'viewmodel'].includes(k)) ||
+            (url.searchParams.has('exvsurl') && url.searchParams.get('exvsurl') !== '1') ||
+            (url.searchParams.has('viewmodel') && url.searchParams.get('viewmodel') !== 'ReadMessageItem')) url = null;
+      } catch { url = null; }
+      if (!url || !['promo_video', 'reflection'].includes(key) || typeof reference.filename !== 'string') continue;
+      const filename = reference.filename.trim();
+      if (!filename || filename.length > 200 || ['.', '..'].includes(filename) || /[/\\\x00-\x1f]/.test(filename)) continue;
+      const a = document.createElement('a'); a.href = url.href;
+      a.textContent = 'Open submission email • ' + filename;
+      a.title = 'Opens the original email containing this attachment, not the attachment itself.';
+      a.target = '_blank'; a.rel = 'noopener noreferrer'; a.referrerPolicy = 'no-referrer'; dd.append(a);
+      const explanation = document.createElement('small');
+      explanation.textContent = 'Attachment receipt · Requires access to the original UGA Outlook message.';
+      dd.append(explanation);
+    }
     if (!dd.children.length) dd.textContent = data.status === 'not_connected' ? 'Not connected' : 'No verified link recorded';
     row.append(dt, dd); list.append(row);
   }

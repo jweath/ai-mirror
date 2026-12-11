@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from html import unescape
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -52,6 +52,36 @@ class Catalog(BaseModel):
     projects: dict[str, FinalDelivery]
 
 
+class EmailAttachmentReference(BaseModel):
+    """An original mailbox reference, explicitly separate from an artifact URL."""
+    model_config = ConfigDict(extra="forbid")
+    url: str
+    filename: str = Field(min_length=1, max_length=200)
+
+    @field_validator("url")
+    @classmethod
+    def native_outlook_message(cls, value):
+        value = unescape(value)
+        FinalDelivery(reflection=value)  # Keep the existing URL protections.
+        parsed = urlsplit(value)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if (parsed.hostname != 'outlook.office365.com' or parsed.path != '/owa/'
+                or set(query) - {'ItemID', 'exvsurl', 'viewmodel'}
+                or len(query.get('ItemID', [])) != 1 or not query['ItemID'][0]
+                or query.get('exvsurl', ['1']) != ['1']
+                or query.get('viewmodel', ['ReadMessageItem']) != ['ReadMessageItem']):
+            raise ValueError("Use the original Outlook message link")
+        return value
+
+    @field_validator("filename")
+    @classmethod
+    def filename_only(cls, value):
+        value = value.strip()
+        if not value or value in {'.', '..'} or any(c in '/\\' or ord(c) < 32 for c in value):
+            raise ValueError("Use only the recorded attachment filename")
+        return value
+
+
 class ReceiptDelivery(BaseModel):
     """Verified metadata in the existing course store, never a public catalog."""
     model_config = ConfigDict(extra="forbid")
@@ -59,6 +89,8 @@ class ReceiptDelivery(BaseModel):
     course_id: str
     project_id: str
     links: FinalDelivery
+    attachment_receipts: dict[Literal['promo_video', 'reflection'], list[EmailAttachmentReference]] = Field(
+        default_factory=dict)
     receipt_sha256s: list[str] = Field(min_length=1, max_length=12)
     verified_at: datetime
 
@@ -76,6 +108,13 @@ class ReceiptDelivery(BaseModel):
             raise ValueError("Receipt verification needs a timezone")
         return value
 
+    @field_validator("attachment_receipts")
+    @classmethod
+    def bounded_references(cls, values):
+        if any(len(items) > 4 for items in values.values()):
+            raise ValueError("Too many attachment references")
+        return values
+
 
 def merge_receipt_delivery(store, course, project, result):
     """Append scoped verified metadata; read-only and separate from project pins."""
@@ -91,6 +130,8 @@ def merge_receipt_delivery(store, course, project, result):
         for key in FIELDS
     }).model_dump()
     return {**result, 'status': 'saved_handoff_and_receipt_links', 'links': combined,
+            'attachment_receipts': {key: [item.model_dump() for item in items]
+                                    for key, items in receipt.attachment_receipts.items()},
             'receipt_sha256s': receipt.receipt_sha256s}
 
 

@@ -190,3 +190,125 @@ def test_invalid_receipt_metadata_returns_generic_owner_api_error(settings, stor
         response = client.get(PREFIX + f"/api/instructor/projects/{project.id}/final-delivery")
         assert response.status_code == 503
         assert "PRIVATE_INVALID_VALUE" not in response.text
+
+
+def attachment_metadata(setup):
+    """General synthetic five-slot case: three direct links and two email refs."""
+    metadata = json.loads(json.dumps(setup["metadata"]))
+    first = metadata[setup["first"].id]
+    first["links"]["promo_video"] = []
+    first["links"]["reflection"] = []
+    first["attachment_receipts"] = {
+        "promo_video": [{"url": "https://outlook.office365.com/owa/?ItemID=SYNTHETIC-VIDEO&amp;viewmodel=ReadMessageItem",
+                         "filename": "Synthetic Promo.mp4"}],
+        "reflection": [{"url": "https://outlook.office365.com/owa/?ItemID=SYNTHETIC-REFLECTION&viewmodel=ReadMessageItem",
+                        "filename": "Synthetic Reflection.pdf"}],
+    }
+    return metadata
+
+
+def test_three_direct_links_and_two_email_receipts_populate_five_slots_without_replacing_61(store, course, supplemental_setup):
+    setup = supplemental_setup
+    metadata = attachment_metadata(setup)
+    originals = preserved_records(store)
+    stage(store, course, metadata)
+    before_projection = dump(store)
+    projected = all_results(store, course)
+    assert len(ref_set(projected)) == 64
+    assert ref_set(setup["baseline"]) <= ref_set(projected)
+    first = projected[setup["first"].id]
+    attachments = first["attachment_receipts"]
+    assert sum(len(values) for values in attachments.values()) == 2
+    assert attachments["promo_video"][0]["url"] == (
+        "https://outlook.office365.com/owa/?ItemID=SYNTHETIC-VIDEO&viewmodel=ReadMessageItem")
+    assert first["links"]["promo_video"] == first["links"]["reflection"] == []
+    populated = sum(not setup["baseline"][pid]["links"][role] and
+                    bool(projected[pid]["links"][role] or projected[pid].get("attachment_receipts", {}).get(role))
+                    for pid in metadata for role in FIELDS)
+    assert populated == 5
+    for pid, baseline in setup["baseline"].items():
+        assert projected[pid]["sources"] == baseline["sources"]
+    assert all_results(store, course) == projected
+    assert dump(store) == before_projection
+    assert preserved_records(store) == originals
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.com/owa/?ItemID=SYNTHETIC",
+    "https://outlook.office365.com.example.com/owa/?ItemID=SYNTHETIC",
+    "https://outlook.office365.com/mail/?ItemID=SYNTHETIC",
+    "https://outlook.office365.com/owa?ItemID=SYNTHETIC",
+    "https://outlook.office365.com/owa/",
+    "https://outlook.office365.com/owa/?ItemID=",
+    "https://outlook.office365.com/owa/?ItemID=SYNTHETIC&token=secret",
+    "https://person:secret@outlook.office365.com/owa/?ItemID=SYNTHETIC",
+])
+def test_attachment_receipt_rejects_nonoriginal_email_or_unsafe_urls(store, course, supplemental_setup, url):
+    setup = supplemental_setup
+    metadata = attachment_metadata(setup)
+    metadata[setup["first"].id]["attachment_receipts"]["promo_video"][0]["url"] = url
+    stage(store, course, metadata)
+    with pytest.raises(ValueError):
+        saved_delivery(store, setup["first"])
+
+
+@pytest.mark.parametrize("filename", ["", "folder/report.pdf", "folder\\report.pdf",
+    "bad\nreport.pdf", "bad\x00report.pdf", "x" * 201])
+def test_attachment_receipt_rejects_unsafe_filenames(store, course, supplemental_setup, filename):
+    setup = supplemental_setup
+    metadata = attachment_metadata(setup)
+    metadata[setup["first"].id]["attachment_receipts"]["reflection"][0]["filename"] = filename
+    stage(store, course, metadata)
+    with pytest.raises(ValueError):
+        saved_delivery(store, setup["first"])
+
+
+@pytest.mark.parametrize("role", ["presentation", "final_commit", "unknown"])
+def test_attachment_receipt_role_keys_are_restricted(store, course, supplemental_setup, role):
+    setup = supplemental_setup
+    metadata = attachment_metadata(setup)
+    receipts = metadata[setup["first"].id]["attachment_receipts"]
+    receipts[role] = receipts.pop("reflection")
+    stage(store, course, metadata)
+    with pytest.raises(ValueError):
+        saved_delivery(store, setup["first"])
+
+
+def test_attachment_reference_forbids_extra_fields(store, course, supplemental_setup):
+    setup = supplemental_setup
+    metadata = attachment_metadata(setup)
+    metadata[setup["first"].id]["attachment_receipts"]["reflection"][0]["extra"] = "not permitted"
+    stage(store, course, metadata)
+    with pytest.raises(ValueError):
+        saved_delivery(store, setup["first"])
+
+
+def test_email_attachment_reference_inherits_exact_owner_acl_and_is_not_on_ordinary_surfaces(settings, store, course, supplemental_setup):
+    setup = supplemental_setup
+    metadata = attachment_metadata(setup)
+    stage(store, course, metadata)
+    configured = replace(settings, final_delivery_owner_workspace_id=course.workspace_id,
+                         final_delivery_owner_user_id=course.instructor_slack_ids[0])
+    path = PREFIX + f"/api/instructor/projects/{setup['first'].id}/final-delivery"
+    hidden_values = [value for refs in metadata[setup["first"].id]["attachment_receipts"].values()
+                     for ref in refs for value in (ref["url"], ref["filename"])]
+    outer = FastAPI()
+    outer.mount(PREFIX, create_dashboard(configured, store))
+    with TestClient(outer, base_url=ORIGIN) as client:
+        assert client.get(path).status_code == 401
+        seed_session(client, store, course.students[0].slack_id)
+        assert client.get(path).status_code == 403
+        assert all(value not in client.get(PREFIX + "/api/board").text for value in hidden_values)
+        course.instructor_slack_ids.append("UOTHERINSTRUCTOR")
+        store.save_course(course)
+        seed_session(client, store, "UOTHERINSTRUCTOR")
+        assert client.get(path).status_code == 403
+        seed_session(client, store, course.instructor_slack_ids[0])
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["attachment_receipts"]["reflection"][0]["filename"] == "Synthetic Reflection.pdf"
+        for route in ("/api/board", "/", "/assets/final-delivery.js", "/assets/course.js"):
+            ordinary = client.get(PREFIX + route)
+            assert ordinary.status_code == 200
+            assert all(value not in ordinary.text for value in hidden_values)
