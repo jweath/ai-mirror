@@ -6,6 +6,9 @@ An unset path is deliberately disconnected, not evidence of missing work.
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime, timezone
+from html import unescape
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -64,3 +67,176 @@ def read_delivery(catalog_path: str, project_id: str):
     delivery = catalog.projects.get(project_id)
     return {"status": "cataloged_links" if delivery else "not_cataloged",
             "links": delivery.model_dump() if delivery else empty}
+
+
+ROLE_WORDS = {
+    "final_commit": re.compile(r"\b(?:commit|repository version|final version|final sha)\b", re.I),
+    "presentation": re.compile(r"\b(?:presentation|readme)\b", re.I),
+    "promo_video": re.compile(r"\b(?:video|promo|demo clip)\b", re.I),
+    "reflection": re.compile(r"\breflection\b", re.I),
+}
+EXCLUDED = re.compile(r"\b(?:field[ _-]*guide|build[ _-]*journal|journal)\b", re.I)
+NON_FINAL = re.compile(r"\b(?:progress|tutorial|example|draft|earlier|old|not (?:the )?final)\b", re.I)
+FINAL_CONTEXT = re.compile(r"\b(?:final|handoff|submission|deliverables?)\b", re.I)
+URLS = re.compile(r"https://[^\s<>|]+")
+
+
+def _timestamp(value):
+    try:
+        return datetime.fromisoformat(value).astimezone(timezone.utc).timestamp()
+    except (ValueError, TypeError, AttributeError):
+        return 0
+
+
+def extract_delivery_links(text):
+    """Literal links only: no model, requests, downloads, or inferred artifact URLs."""
+    found = {key: [] for key in FIELDS}
+    # Slack labels can carry the explicit artifact category.
+    text = re.sub(r"<(https://[^>|]+)\|([^>]+)>", r"\2 \1", unescape(text or ""))
+    final_context = (bool(FINAL_CONTEXT.search(URLS.sub('', text)))
+                     and not re.search(r'\bnot (?:the )?final\b', text, re.I))
+    heading = None
+    for chunk in re.split(r"[\r\n]+|\s+\|\s+|;\s+(?=(?:final|commit|readme|presentation|video|reflection)\b)",
+                          text, flags=re.I):
+        if EXCLUDED.search(chunk):
+            heading = None
+            continue
+        matches = list(URLS.finditer(chunk))
+        if not matches:
+            roles = [role for role, pattern in ROLE_WORDS.items() if pattern.search(chunk)]
+            # A short heading applies to the next line, never a long discussion.
+            heading = (roles[0] if len(roles) == 1 and len(chunk.strip()) < 100
+                       and not NON_FINAL.search(chunk) else None)
+            continue
+        last_end = 0
+        for match in matches:
+            url = match.group().rstrip('.,;*!]')
+            while url.endswith(')') and url.count(')') > url.count('('):
+                url = url[:-1]
+            try:
+                FinalDelivery(reflection=url)
+            except ValueError:
+                continue
+            parts = urlsplit(url)
+            before = chunk[last_end:match.start()]
+            last_end = match.end()
+            roles = [role for role, pattern in ROLE_WORDS.items() if pattern.search(before)]
+            role = roles[0] if len(roles) == 1 else heading if not roles else None
+            label_words = set(re.findall(r'[a-z]+', before.lower()))
+            short_label = bool(roles) and len(before) < 100 and (before.rstrip().endswith(':') or label_words <= {
+                'my', 'our', 'the', 'a', 'final', 'project', 'repository', 'exact', 'submitted', 'separate',
+                'individual', 'human', 'written', 'short', 'promo', 'promotional', 'demo', 'video', 'presentation',
+                'page', 'readme', 'reflection', 'commit', 'url', 'link',
+            })
+            if NON_FINAL.search(before) or not (final_context or heading or short_label):
+                continue
+            host = parts.hostname.lower()
+            if host == 'github.com' and re.search(r'/commit/[0-9a-f]{7,40}(?:/|$)', parts.path, re.I):
+                role = 'final_commit'
+            elif host == 'github.com' and (parts.fragment.lower() == 'readme'
+                                          or re.search(r'/blob/[^/]+/(?:.*/)?readme(?:\.[^/]+)?$',
+                                                       parts.path, re.I)):
+                role = 'presentation'
+            elif (host in {'youtu.be', 'youtube.com', 'www.youtube.com', 'vimeo.com', 'www.vimeo.com',
+                           'loom.com', 'www.loom.com'} or re.search(r'\.(?:mp4|mov|webm)$', parts.path, re.I)):
+                role = 'promo_video'
+            # A repository/branch URL cannot stand in for the exact final commit.
+            if role == 'final_commit' and not (host == 'github.com' and re.search(
+                    r'/commit/[0-9a-f]{7,40}(?:/|$)', parts.path, re.I)):
+                role = None
+            if role and url not in found[role]:
+                found[role].append(url)
+                heading = role
+    return found
+
+
+def saved_delivery(store, project):
+    """Owner-only projection of evidence already held by this course service.
+
+    Does not collect Slack, invoke AI, change records, or create another catalog.
+    Membership/channel binding is checked even though capture already checks it.
+    """
+    course = store.course()
+    links = {key: [] for key in FIELDS}
+    if not course or not any(p.id == project.id and p.channel_id == project.channel_id
+                             for p in course.projects):
+        return {"status": "not_cataloged", "links": links, "sources": []}
+    owners = {s.id for s in course.students if s.project_id == project.id}
+    by_owner = {key: {} for key in FIELDS}
+    newest = {key: 0 for key in FIELDS}
+    sources = []
+    entries = []
+    if owners:
+        placeholders = ','.join('?' for _ in owners)
+        with store.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM entries WHERE sprint=? AND kind='project_update' AND private=0 "
+                f"AND student_id IN ({placeholders}) AND json_extract(source,'$.channel')=?",
+                [course.sprint, *sorted(owners), project.channel_id]).fetchall()
+        entries = sorted([{**dict(row), 'source': json.loads(row['source'])} for row in rows],
+                         key=lambda row: _timestamp(row.get('created_at')))
+    thread_text = {entry.get('source', {}).get('ts'): entry.get('text', '') for entry in entries
+                   if entry.get('kind') == 'project_update' and not entry.get('private')
+                   and entry.get('student_id') in owners
+                   and entry.get('source', {}).get('channel') == project.channel_id}
+    for entry in entries:
+        source = entry.get('source') or {}
+        if (entry.get('kind') != 'project_update' or entry.get('private')
+                or entry.get('sprint', course.sprint) != course.sprint or entry.get('student_id') not in owners
+                or source.get('channel') != project.channel_id
+                or _timestamp(entry.get('created_at')) < _timestamp('2026-11-18T00:00:00+00:00')):
+            continue
+        extracted = extract_delivery_links(entry.get('text', ''))
+        text = entry.get('text', '')
+        if not text.strip() and source.get('thread_ts'):
+            text = thread_text.get(source['thread_ts'], '')
+        labels = [role for role, pattern in ROLE_WORDS.items() if pattern.search(URLS.sub('', text))]
+        file_context = (bool(FINAL_CONTEXT.search(URLS.sub('', text))) or len(labels) == 1)
+        if file_context and not EXCLUDED.search(text) and not NON_FINAL.search(text):
+            for file in source.get('files', [])[:12]:
+                url = file.get('permalink', '')
+                try:
+                    FinalDelivery(reflection=url)
+                except (ValueError, TypeError):
+                    continue
+                role = ('promo_video' if str(file.get('mimetype', '')).startswith('video/')
+                        else labels[0] if len(labels) == 1 else None)
+                if url and role and role != 'final_commit' and url not in extracted[role]:
+                    extracted[role].append(url)
+        used = False
+        for role, values in extracted.items():
+            if values:
+                by_owner[role][entry['student_id']] = values
+                newest[role] = _timestamp(entry.get('created_at'))
+                used = True
+        if used and source.get('url'):
+            try:
+                FinalDelivery(reflection=source['url'])
+                sources.append(source['url'])
+            except ValueError:
+                pass
+    for role in FIELDS:
+        links[role] = list(dict.fromkeys(url for values in by_owner[role].values() for url in values))
+    # Reuse the already saved instructor final-package pin; preserve its provenance
+    # and newer channel revisions. Student-shared goals are not an instructor catalog.
+    pin_record = store.get(f'pin/{course.sprint}/{project.id}', {})
+    pin = pin_record.get('pin') or {}
+    if not pin.get('shared') and pin.get('source_kind') == 'instructor_note':
+        extracted = extract_delivery_links('\n'.join(str(pin.get(key, ''))
+                                                    for key in ('goal', 'next_test', 'commitment')))
+        for role, values in extracted.items():
+            if not values:
+                continue
+            if role == 'reflection':
+                links[role] = list(dict.fromkeys(values + links[role]))
+            elif _timestamp(pin_record.get('updated_at')) >= newest[role]:
+                links[role] = values
+        if any(extracted.values()) and pin.get('source_url'):
+            try:
+                FinalDelivery(reflection=pin['source_url'])
+                sources.append(pin['source_url'])
+            except ValueError:
+                pass
+    links = FinalDelivery(**links).model_dump()
+    return {'status': 'saved_handoff_links' if any(links.values()) else 'not_cataloged',
+            'links': links, 'sources': list(dict.fromkeys(sources))[-20:]}

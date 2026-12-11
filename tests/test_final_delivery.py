@@ -117,3 +117,28 @@ def test_shared_project_can_retain_multiple_individual_reflections_without_dupli
     delivery = FinalDelivery(reflection=["https://example.com/one", "https://example.com/two",
                                         "https://example.com/one"])
     assert delivery.reflection == ["https://example.com/one", "https://example.com/two"]
+
+
+def test_owner_api_projects_existing_handoff_without_external_catalog(settings, store, course):
+    student = course.students[0]
+    project = course.project(student)
+    commit = 'https://github.com/example/garden/commit/abcdef1234567890'
+    store.add_entry('final-handoff', student.id, course.sprint, 'project_update',
+                    'Final repository commit: ' + commit,
+                    {'channel': project.channel_id, 'url': 'https://example.slack.com/archives/CFICTION/p1'})
+    with store.connect() as db:
+        db.execute("UPDATE entries SET created_at=? WHERE id='final-handoff'", ('2026-12-02T17:00:00+00:00',))
+    configured = replace(settings, final_delivery_owner_workspace_id=course.workspace_id,
+                         final_delivery_owner_user_id=course.instructor_slack_ids[0])
+    outer = FastAPI()
+    outer.mount(PREFIX, create_dashboard(configured, store))
+    with TestClient(outer, base_url=ORIGIN) as client:
+        path = PREFIX + f'/api/instructor/projects/{project.id}/final-delivery'
+        seed_session(client, store, course.instructor_slack_ids[0])
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.json()['links']['final_commit'] == [commit]
+        assert response.headers['cache-control'] == 'no-store'
+        seed_session(client, store, student.slack_id)
+        assert client.get(path).status_code == 403
+        assert commit not in client.get(PREFIX + '/api/board').text

@@ -2,6 +2,14 @@
 
 The public repository contains code, instructional materials, and fictional examples. Student records, private feedback, roster mappings, database files, API tokens, and local project memory are excluded from Git and the deployment build context.
 
+The instructor final-project callout deterministically projects literal links from
+already captured owner handoffs and current private instructor pins. It does not
+call an AI model, fetch submitted work, or create a separate submission catalog.
+Registered-owner Slack file-share messages retain only the existing file landing
+permalink and MIME type, never a filename, file body or authenticated download URL.
+The four-link API requires the exact configured instructor Slack workspace/user
+pair on every request; ordinary students and anonymous visitors receive no links.
+
 ## What is captured
 
 The service records the registered student's text when they reply to an AI Mirror prompt in their registered project channel, use `/mirror exit`, use `/mirror muddy`, or register a journal link. It ignores unrelated channel conversations and non-owner replies. It records source pointers so the instructor can inspect the original. A shared project has separate student records.

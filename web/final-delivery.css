@@ -5,5 +5,7 @@
 .final-delivery-links dt { font-weight: 650; }
 .final-delivery-links dd { margin: .35rem 0 0; overflow-wrap: anywhere; }
 .final-delivery-links a { display: block; padding-block: .4rem; }
+.final-delivery-sources { margin-top: 1rem; }
+.final-delivery-sources a { display: block; padding-block: .4rem; }
 @media (max-width: 799px) { .final-delivery-links { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 399px) { .final-delivery-links { grid-template-columns: minmax(0, 1fr); } }

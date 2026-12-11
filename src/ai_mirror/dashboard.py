@@ -16,7 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .config import ROOT
 from .evidence import GitHub, collect_github
-from .final_delivery import read_delivery
+from .final_delivery import read_delivery, saved_delivery
 from .pinup import PinConflict, PinUpdate, board, save_pin
 from .project_summaries import summary_timeline
 from .showcase import ProfileUpdate, image_bytes, save_profile, upload_image
@@ -278,10 +278,13 @@ def create_dashboard(settings, store, instructor_router=None, admin_dependency=N
 
     @app.get("/api/instructor/projects/{project_id}/final-delivery")
     def final_delivery(project_id: str, user=Depends(final_delivery_owner)):
-        if not any(p.id == project_id for p in store.course().projects):
+        project = next((p for p in store.course().projects if p.id == project_id), None)
+        if not project:
             raise HTTPException(404, "Project not found")
         try:
-            return read_delivery(settings.final_delivery_catalog_path, project_id)
+            if settings.final_delivery_catalog_path:
+                return read_delivery(settings.final_delivery_catalog_path, project_id)
+            return saved_delivery(store, project)
         except (OSError, ValueError):
             raise HTTPException(503, "The instructor final-package collection needs verification") from None
 

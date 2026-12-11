@@ -1,67 +1,53 @@
-# Final-project detail links
+# Instructor final-project detail links
 
-The normal course project URLs keep `#project=<id>`. Previous/Next follows the full
-configured project order; overview filters and browser Back retain their behavior.
+Normal project URLs keep `#project=<id>`. Previous/Next follows the configured
+project order and preserves overview filters and browser Back behavior.
 
-The four-label **Final project submission** callout is instructor-only. It is
-separate from the existing class-shared project profile and pins. The ordinary
-board API never contains the final-delivery catalog. No catalog is included in
-source, Git, HTML or static assets, and neither absent configuration nor an empty
-field is described as missing student work.
+The instructor-only **Final project submission** callout displays literal final
+commit, presentation/README, promo-video and reflection links from evidence the
+existing course service already holds: registered owners' final handoff posts and
+current private instructor pins. The extraction is deterministic. It invokes no
+AI model, fetches no submitted work, and creates no separate submission catalog.
 
-## Deliberately disconnected deployment
+Each captured post must belong to an enrolled project owner and the configured
+project channel. Explicit final or artifact labels distinguish handoffs from
+progress, tutorials, drafts, Field Guides and Build Journals. Exact commit URLs
+are retained; a repository or branch URL is not converted into a supposed final
+commit. Multiple clips/reflections remain separate. Newer owner revisions are
+used without changing the original post or instructor note. Empty fields mean
+no verified link was identified in saved evidence, not missing student work.
 
-This change supplies interface/authentication code and synthetic tests only.
-It does **not** establish UGA approval of an AI workspace, personal Railway
-hosting or a data-steward grant, and must not be used to move private course
-records onto an unverified path. Slack sign-in is access control, not that approval.
+Slack file-share records retain only their original file landing permalink and
+MIME type. No file body, download URL, filename, sharing change or wider OAuth
+scope is introduced. The existing registered-channel collection supplies this
+metadata through its ordinary read-only Slack calls.
 
-Until the hosting/data path is verified, leave all three settings unset:
+## Access
 
-- `MIRROR_FINAL_DELIVERY_CATALOG_PATH`
+The data API and dedicated `/instructor/final-projects` route both enforce the
+existing signed Slack OIDC session plus an exact owner workspace/user pair:
+
 - `MIRROR_FINAL_DELIVERY_OWNER_WORKSPACE_ID`
 - `MIRROR_FINAL_DELIVERY_OWNER_USER_ID`
 
-The callout reports “Not connected”; no private inventory is opened or imported.
-The dedicated `/instructor/final-projects#project=<id>` route and its data API
-fail closed. Anonymous users cannot query the API; students and other instructors
-are denied. The existing verified Slack OIDC signature, issuer, audience, nonce,
-state, team and per-request roster checks are reused. A separately configured
-exact workspace/user pair is also required; the legacy bearer login does not
-grant this new collection access.
+The pair must match the current course and instructor on every request. Anonymous
+users, students, another instructor and the legacy administrator bearer session
+cannot access this projection. Responses are `Cache-Control: no-store`.
+Final-submission URLs are not added to the ordinary board API, static files, Git
+or the public course build. Grade records and official grades are unchanged.
 
-## Record-free owner handoff
+This is a view of already held course evidence under existing access, not a
+finding about institutional licensing or approval. The README is not evidence of
+an institutional approval. No new AI processing of student work is part of it.
 
-John can inspect his existing final-delivery catalog directly in the authorized
-UGA application without pasting student records into this AI thread. In his
-UGA-owned, instructor-only collection, use one row per project and four columns:
-**Final commit**, **Presentation / README**, **Promo video**, **Reflection**.
-Keep original URLs, exact versions and access exceptions distinct from missing
-work; do not make a reflection public or infer a final commit from a repository
-home page. A blank CSV header is provided in `docs/final-project-links-blank.csv`.
-This can be opened in Excel within the approved UGA account and saved with only
-John's existing instructor access; no account or sharing change is part of this
-release. This gives an immediate human-operated review route without connecting
-private data to this service.
+## Optional external catalog
 
-After the institutional hosting/data/AI path and required steward approval are
-verified, the operator can connect an existing private catalog on a separate
-approved mount, outside the app/source tree. Bind the owner settings to the
-verified Slack workspace ID and stable user ID, never an email address or token.
-Use the read-only catalog shape below; these are synthetic values:
+The separate `MIRROR_FINAL_DELIVERY_CATALOG_PATH` remains optional and unset for
+the saved-feed workflow. Connecting an external private catalog requires its
+approved hosting/data path to be established first; no local-file import or
+manual index reconstruction is required for the existing feed.
 
-```json
-{"schema_version":1,"projects":{"example-project":{
-  "final_commit":"https://example.com/commit/abcdef",
-  "presentation":"https://example.com/presentation",
-  "promo_video":"https://example.com/promo",
-  "reflection":"https://example.com/reflection"
-}}}
-```
-
-Verify anonymous and another authenticated account are denied, the intended
-owner sees the four original links, and responses are `Cache-Control: no-store`.
-Each field also accepts a list of HTTPS links, so shared projects can retain
-separate individual reflections without replacing one with another.
-No write/import endpoint is introduced. Catalog changes use the approved source
-workflow, not browser-local state or public JSON.
+The optional version-1 catalog accepts four named HTTPS link fields (string or
+list of strings) per configured project ID: `final_commit`, `presentation`,
+`promo_video`, `reflection`. Its file must live outside the app/source tree.
+Neither that catalog nor private source URLs belong in this repository.

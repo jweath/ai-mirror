@@ -6,6 +6,7 @@ import json
 import re
 import threading
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from .slack import SlackError, slack_link
 
@@ -62,20 +63,33 @@ def capture_github(store, course, message, channel):
 def capture(store, course, message, channel):
     student = course.student_by_slack(message.get("user"))
     if (not student or course.project(student).channel_id != channel
-            or message.get("bot_id") or message.get("subtype") not in (None, "thread_broadcast")
-            or not message.get("ts") or not message.get("text", "").strip()
+            or message.get("bot_id") or message.get("subtype") not in (None, "thread_broadcast", "file_share")
+            or not message.get("ts") or not (message.get("text", "").strip() or message.get("files"))
             or message["text"].lstrip().startswith("/")):
         return False
     try:
         posted = datetime.fromtimestamp(float(message["ts"]), timezone.utc).isoformat()
     except (ValueError, TypeError, OverflowError, OSError):
         return False
+    # File landing links already present in the authorized message payload.
+    # Retain no file body, download URL, filename, or extra sharing permission.
+    files = []
+    for item in message.get("files", [])[:12]:
+        url = item.get("permalink", "")
+        try:
+            parsed = urlsplit(url) if isinstance(url, str) else None
+        except ValueError:
+            parsed = None
+        if (parsed and parsed.scheme == 'https' and parsed.hostname and not parsed.username
+                and not parsed.password and parsed.hostname.endswith('.slack.com') and len(url) <= 2000
+                and not any(c.isspace() for c in url)):
+            files.append({"permalink": url, "mimetype": str(item.get("mimetype", ""))[:100]})
     store.add_entry(f"project-slack/{channel}/{message['ts']}", student.id, course.sprint,
-                    "project_update", message["text"][:12000],
+                    "project_update", message.get("text", "")[:12000],
                     {"url": slack_link(course.workspace_id, channel, message["ts"],
                                        store.get("slack_workspace_url")),
                      "channel": channel, "ts": message["ts"], "thread_ts": message.get("thread_ts"),
-                     "at": posted})
+                     "at": posted, "files": files})
     with store.connect() as db:
         db.execute("UPDATE entries SET created_at=? WHERE id=?",
                    (posted, f"project-slack/{channel}/{message['ts']}"))

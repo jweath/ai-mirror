@@ -25,7 +25,7 @@ async function renderFinalDelivery(projectId, instructor, readApi) {
   if (request !== finalDeliveryGeneration) return;
   note.textContent = data.status === 'not_connected'
     ? 'Instructor only · Final-package links are not connected here. Use your approved course collection.'
-    : 'Instructor only · Saved source links. An empty field is not a missing-work finding.';
+    : 'Instructor only · Links from saved final handoffs and instructor pins. An empty field is not a missing-work finding.';
   for (const [key, label] of labels) {
     const row = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
     dt.textContent = label;
@@ -41,5 +41,19 @@ async function renderFinalDelivery(projectId, instructor, readApi) {
     }
     if (!dd.children.length) dd.textContent = data.status === 'not_connected' ? 'Not connected' : 'No verified link recorded';
     row.append(dt, dd); list.append(row);
+  }
+  if (data.sources?.length) {
+    const sources = document.createElement('details'), summary = document.createElement('summary');
+    sources.className = 'final-delivery-sources';
+    summary.textContent = 'Original handoff sources'; sources.append(summary);
+    for (const [index, value] of data.sources.entries()) {
+      let url;
+      try { url = new URL(value); if (url.protocol !== 'https:' || url.username || url.password) url = null; }
+      catch { url = null; }
+      if (!url) continue;
+      const a = document.createElement('a'); a.href = url.href; a.textContent = 'Open source ' + (index + 1);
+      a.target = '_blank'; a.rel = 'noopener noreferrer'; a.referrerPolicy = 'no-referrer'; sources.append(a);
+    }
+    target.append(sources);
   }
 }
